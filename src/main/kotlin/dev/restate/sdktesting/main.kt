@@ -32,6 +32,7 @@ import io.github.cdimascio.dotenv.Dotenv
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.URI
 import java.nio.file.Path
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -319,7 +320,159 @@ Run test suite, without executing the service inside a container.
   }
 }
 
-fun main(args: Array<String>) = RestateSdkTestSuite().subcommands(Run(), Debug()).main(args)
+class External :
+    TestRunCommand(
+        """
+Run test suite against an externally orchestrated Restate runtime and service deployments.
+"""
+            .trimIndent()) {
+  val filter by FilterOptions().cooccurring()
+  val exclusionsFile by
+      option("--exclusions", "--exclusions-file").help("File containing the excluded tests")
+  val parallel by
+      option(help = "Enable parallel testing")
+          .help("If set, runs tests in parallel")
+          .flag("--sequential", default = true)
+  val runtimeIngressUrl by
+      option("--runtime-ingress-url")
+          .convert { URI.create(it) }
+          .required()
+          .help("Ingress URL for the externally managed Restate runtime")
+  val runtimeAdminUrl by
+      option("--runtime-admin-url")
+          .convert { URI.create(it) }
+          .required()
+          .help("Admin URL for the externally managed Restate runtime")
+  val serviceUrls by
+      option("--service-url")
+          .convert { parseExternalServiceUrl(it) }
+          .multiple(required = true)
+          .help(
+              "Externally managed service deployment URL. Use either '<url>' for default-service or '<name>=<url>'.")
+
+  override fun run() {
+    val terminal = Terminal()
+
+    val restateDeployerConfig =
+        RestateDeployerConfig(
+            serviceUrls.associate { it.first to ExternalServiceDeploymentConfig(it.second) },
+            externalRuntimeIngressUri = runtimeIngressUrl,
+            externalRuntimeAdminUri = runtimeAdminUrl)
+
+    registerGlobalConfig(testRunnerOptions.applyToDeployerConfig(restateDeployerConfig))
+
+    val testSuites = TestSuites.resolveSuites(filter?.testSuite)
+
+    val loadedExclusions: ExclusionsFile =
+        if (exclusionsFile != null) {
+          FileInputStream(File(exclusionsFile!!)).use { Yaml.default.decodeFromStream(it) }
+        } else {
+          ExclusionsFile()
+        }
+
+    val reports = mutableListOf<ExecutionResult>()
+    val newExclusions = mutableMapOf<String, List<String>>()
+    var newFailures = false
+    for (testSuite in testSuites) {
+      val exclusions = loadedExclusions.exclusions[testSuite.name] ?: emptyList()
+      val exclusionsFilters = exclusions.map { MethodFilter.excludeMethodNamePatterns(it) }
+      val cliOptionFilter =
+          filter?.testName?.let {
+            listOf(ClassNameFilter.includeClassNamePatterns(testClassNameToFQCN(it)))
+          } ?: emptyList<Filter<*>>()
+      val externalUnsupportedFilters =
+          if (filter?.testName == null) {
+            EXTERNAL_UNSUPPORTED_TEST_CLASS_PATTERNS.map {
+              ClassNameFilter.excludeClassNamePatterns(it)
+            }
+          } else {
+            emptyList()
+          }
+
+      val report =
+          testSuite.runTests(
+              terminal,
+              testRunnerOptions.reportDir,
+              exclusionsFilters + cliOptionFilter + externalUnsupportedFilters,
+              false,
+              parallel)
+
+      reports.add(report)
+      report.printFailuresToFiles(testRunnerOptions.reportDir)
+      val failures = report.failedTests
+      if (failures.isNotEmpty() || exclusions.isNotEmpty()) {
+        newExclusions[testSuite.name] =
+            (failures
+                    .mapNotNull { it.source.getOrNull() }
+                    .mapNotNull {
+                      when (it) {
+                        is MethodSource -> "${it.className}.${it.methodName}"
+                        else -> null
+                      }
+                    }
+                    .distinct() + exclusions)
+                .sorted()
+      }
+      if (failures.isNotEmpty()) {
+        newFailures = true
+      }
+    }
+
+    FileOutputStream(testRunnerOptions.reportDir.resolve("exclusions.new.yaml").toFile()).use {
+      Yaml.default.encodeToStream(ExclusionsFile(newExclusions.toSortedMap()), it)
+    }
+
+    val succeededTests = reports.sumOf { it.succeededTests }
+    val executedTests = reports.sumOf { it.executedTests }
+    val testsStyle = if (succeededTests == executedTests) green else red
+    val testsInfoLine = testsStyle("""* Succeeded tests: $succeededTests / ${executedTests}""")
+
+    val failedClasses = reports.sumOf { it.executedClasses - it.succeededClasses }
+    val classesStyle = if (failedClasses != 0) red else green
+    val classesInfoLine = classesStyle("""* Failed classes initialization: $failedClasses""")
+
+    val totalDuration = reports.fold(Duration.ZERO) { d, res -> d + res.executionDuration }
+
+    println(
+        """
+            ${bold("========================= Final results =========================")}
+            🗈 Report directory: ${testRunnerOptions.reportDir}
+            * Run test suites: ${reports.map { it.testSuite }}
+            $testsInfoLine
+            $classesInfoLine
+            * Execution time: $totalDuration
+            * External-mode skipped classes: ${EXTERNAL_UNSUPPORTED_TEST_CLASS_PATTERNS.map { it.substringAfterLast('.') }}
+        """
+            .trimIndent())
+
+    for (report in reports) {
+      report.printFailuresToTerminal(terminal)
+    }
+
+    if (newFailures) {
+      exitProcess(1)
+    }
+  }
+}
+
+fun main(args: Array<String>) =
+    RestateSdkTestSuite().subcommands(Run(), Debug(), External()).main(args)
+
+internal fun parseExternalServiceUrl(value: String): Pair<String, URI> {
+  return if (value.contains('=')) {
+    val parts = value.split('=', limit = 2)
+    parts[0] to URI.create(parts[1])
+  } else {
+    ServiceSpec.DEFAULT_SERVICE_NAME to URI.create(value)
+  }
+}
+
+private val EXTERNAL_UNSUPPORTED_TEST_CLASS_PATTERNS =
+    listOf(
+        ".*\\.SleepWithFailures",
+        ".*\\.StopRuntime",
+        ".*\\.KillRuntime",
+    )
 
 private fun testClassNameToFQCN(className: String): String {
   if (className.contains('.')) {

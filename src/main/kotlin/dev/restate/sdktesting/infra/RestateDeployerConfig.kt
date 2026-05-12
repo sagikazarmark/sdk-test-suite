@@ -8,6 +8,8 @@
 // https://github.com/restatedev/sdk-test-suite/blob/main/LICENSE
 package dev.restate.sdktesting.infra
 
+import java.net.URI
+
 sealed interface ServiceDeploymentConfig
 
 data class ContainerServiceDeploymentConfig(
@@ -16,6 +18,8 @@ data class ContainerServiceDeploymentConfig(
 ) : ServiceDeploymentConfig
 
 data class LocalForwardServiceDeploymentConfig(val port: Int = 9080) : ServiceDeploymentConfig
+
+data class ExternalServiceDeploymentConfig(val uri: URI) : ServiceDeploymentConfig
 
 enum class PullPolicy {
   ALWAYS,
@@ -33,14 +37,22 @@ data class RestateDeployerConfig(
     val localAdminPort: Int? = null,
     val localNodePort: Int? = null,
     val retainAfterEnd: Boolean = false,
-    val customTestsFile: String? = null
+    val customTestsFile: String? = null,
+    val externalRuntimeIngressUri: URI? = null,
+    val externalRuntimeAdminUri: URI? = null,
 ) {
   init {
     check(serviceDeploymentConfig.containsKey(ServiceSpec.DEFAULT_SERVICE_NAME)) {
       "When configuring the deployer, you must provide the ServiceDeploymentConfig for service '${ServiceSpec.DEFAULT_SERVICE_NAME}'"
     }
     check(restateNodes >= 1) { "Number of deployed Restate nodes must be >= 1" }
+    check((externalRuntimeIngressUri == null) == (externalRuntimeAdminUri == null)) {
+      "External runtime ingress and admin URIs must be configured together"
+    }
   }
+
+  fun usesExternalRuntime(): Boolean =
+      externalRuntimeIngressUri != null && externalRuntimeAdminUri != null
 
   fun getServiceDeploymentConfig(name: String): ServiceDeploymentConfig {
     return serviceDeploymentConfig.get(name)

@@ -32,7 +32,6 @@ import kotlin.time.toJavaDuration
 import org.apache.logging.log4j.CloseableThreadContext
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.ThreadContext
-import org.junit.jupiter.api.extension.ExtensionContext
 import org.rnorth.ducttape.unreliables.Unreliables
 import org.testcontainers.containers.*
 import org.testcontainers.images.builder.Transferable
@@ -49,7 +48,7 @@ private constructor(
     runtimeContainerEnvs: Map<String, String>,
     copyToContainer: List<Pair<String, Transferable>>,
     configSchema: RestateConfigSchema?
-) : AutoCloseable, ExtensionContext.Store.CloseableResource {
+) : RestateDeployment {
 
   companion object {
     internal const val RESTATE_URI_ENV = "RESTATE_URI"
@@ -119,7 +118,7 @@ private constructor(
       this.copyToContainer += (name to Transferable.of(value))
     }
 
-    fun build(testReportDir: String): RestateDeployer {
+    fun build(testReportDir: String): RestateDeployment {
       val defaultLogFilters =
           mapOf(
               "restate_invoker" to "trace",
@@ -144,6 +143,15 @@ private constructor(
                     it.uppercase() != "RESTATE_CONTAINER_IMAGE") ||
                     it.uppercase().startsWith("RUST_")
               }
+
+      if (config.usesExternalRuntime()) {
+        return ExternalRestateDeployer(
+            testReportDir,
+            config,
+            serviceEndpoints,
+            config.externalRuntimeIngressUri!!,
+            config.externalRuntimeAdminUri!!)
+      }
 
       return RestateDeployer(
           testReportDir,
@@ -207,7 +215,7 @@ private constructor(
     }
   }
 
-  fun deployAll() {
+  override fun deployAll() {
     LOG.info("Writing container logs to {}", testReportDir)
 
     // This generates the network down the hood
@@ -451,13 +459,13 @@ private constructor(
     }
   }
 
-  internal fun getContainerPort(hostName: String, port: Int): Int {
+  override fun getContainerPort(hostName: String, port: Int): Int {
     return deployedContainers[hostName]?.getMappedPort(port)
         ?: throw java.lang.IllegalStateException(
             "Requested port for container $hostName, but the container or the port was not found")
   }
 
-  fun getContainerHandle(hostName: String): ContainerHandle {
+  override fun getContainerHandle(hostName: String): ContainerHandle {
     if (!deployedContainers.containsKey(hostName)) {
       // If it's service spec with local forward, then this is expected
       if (serviceSpecs
@@ -472,6 +480,16 @@ private constructor(
           "Cannot find container $hostName. Most likely, there is a bug in the test code.")
     }
     return deployedContainers[hostName]!!
+  }
+
+  override fun getIngressUri(): URI {
+    return URI.create(
+        "http://127.0.0.1:${getContainerPort(RESTATE_RUNTIME, RUNTIME_INGRESS_ENDPOINT_PORT)}/")
+  }
+
+  override fun getAdminUri(): URI {
+    return URI.create(
+        "http://127.0.0.1:${getContainerPort(RESTATE_RUNTIME, RUNTIME_ADMIN_ENDPOINT_PORT)}/")
   }
 
   override fun close() {

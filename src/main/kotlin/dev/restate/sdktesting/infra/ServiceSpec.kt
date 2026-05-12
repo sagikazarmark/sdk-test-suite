@@ -90,6 +90,10 @@ data class ServiceSpec(
                 .trimIndent())
         null
       }
+      is ExternalServiceDeploymentConfig -> {
+        LOG.info("Service spec '{}' will use external endpoint {}", name, serviceConfig.uri)
+        null
+      }
     }
   }
 
@@ -100,10 +104,16 @@ data class ServiceSpec(
       }
       is LocalForwardServiceDeploymentConfig ->
           GenericContainer.INTERNAL_HOST_HOSTNAME to serviceConfig.port
+      is ExternalServiceDeploymentConfig -> serviceConfig.uri.host to serviceConfig.uri.port
     }
   }
 
   internal fun getEndpointUrl(config: RestateDeployerConfig): URI {
+    val serviceConfig = config.getServiceDeploymentConfig(name)
+    if (serviceConfig is ExternalServiceDeploymentConfig) {
+      return serviceConfig.uri
+    }
+
     val hostNamePort = toHostnamePort(config)
     return URI.create("http://${hostNamePort.first}:${hostNamePort.second}/")
   }

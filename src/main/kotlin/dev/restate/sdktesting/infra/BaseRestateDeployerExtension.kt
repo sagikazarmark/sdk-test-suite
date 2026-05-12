@@ -72,15 +72,11 @@ abstract class BaseRestateDeployerExtension : ParameterResolver {
   }
 
   private fun resolveIngressURI(extensionContext: ExtensionContext): URI {
-    return URI.create(
-        "http://127.0.0.1:${ getDeployer(extensionContext)
-      .getContainerPort(RESTATE_RUNTIME, RUNTIME_INGRESS_ENDPOINT_PORT)}/")
+    return getDeployer(extensionContext).getIngressUri()
   }
 
   private fun resolveAdminURI(extensionContext: ExtensionContext): URI {
-    return URI.create(
-        "http://127.0.0.1:${ getDeployer(extensionContext)
-      .getContainerPort(RESTATE_RUNTIME, RUNTIME_ADMIN_ENDPOINT_PORT)}/")
+    return getDeployer(extensionContext).getAdminUri()
   }
 
   private fun resolveContainerHandle(
@@ -92,8 +88,8 @@ abstract class BaseRestateDeployerExtension : ParameterResolver {
     return getDeployer(extensionContext).getContainerHandle(annotation.hostName)
   }
 
-  private fun getDeployer(extensionContext: ExtensionContext): RestateDeployer {
-    return (extensionContext.getStore(NAMESPACE).get(DEPLOYER_KEY) as RestateDeployer?)!!
+  private fun getDeployer(extensionContext: ExtensionContext): RestateDeployment {
+    return (extensionContext.getStore(NAMESPACE).get(DEPLOYER_KEY) as RestateDeployment?)!!
   }
 
   internal fun getReportPath(extensionContext: ExtensionContext): Path {
