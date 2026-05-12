@@ -23,6 +23,8 @@ import org.apache.logging.log4j.core.config.builder.impl.BuiltConfiguration
 import org.junit.platform.engine.Filter
 import org.junit.platform.engine.discovery.ClassNameFilter
 import org.junit.platform.engine.discovery.DiscoverySelectors
+import org.junit.platform.engine.support.descriptor.ClassSource
+import org.junit.platform.engine.support.descriptor.MethodSource
 import org.junit.platform.launcher.*
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder
 import org.junit.platform.launcher.core.LauncherFactory
@@ -58,44 +60,14 @@ class TestSuite(
         getGlobalConfig().copy(additionalRuntimeEnvs = additionalEnvs, restateNodes = restateNodes)
     registerGlobalConfig(restateDeployerConfig)
 
-    // Prepare launch request
-    var builder =
-        LauncherDiscoveryRequestBuilder.request()
-            .selectors(DiscoverySelectors.selectPackage("dev.restate.sdktesting.tests"))
-            .filters(TagFilter.includeTags(junitIncludeTags))
-            .filters(*filters.toTypedArray())
-            .filters(
-                *buildList {
-                      if (restateDeployerConfig.customTestsFile == null) {
-                        add(ClassNameFilter.excludeClassNamePatterns(".*\\.Custom"))
-                      }
-                    }
-                    .toTypedArray())
-            // Redirect STDOUT/STDERR
-            .configurationParameter(LauncherConstants.CAPTURE_STDOUT_PROPERTY_NAME, "true")
-            .configurationParameter(LauncherConstants.CAPTURE_STDERR_PROPERTY_NAME, "true")
-            // Config option used by RestateDeployer extensions
-            .configurationParameter(
-                BaseRestateDeployerExtension.REPORT_DIR_PROPERTY_NAME, reportDir.toString())
-            .configurationParameter(
-                "junit.jupiter.execution.parallel.mode.classes.default",
-                if (parallel) "concurrent" else "same_thread")
-
-    // Disable lifecycle timeout
-    if (restateDeployerConfig.retainAfterEnd) {
-      builder =
-          builder.configurationParameter(
-              "junit.jupiter.execution.timeout.lifecycle.method.default", "360m")
-    }
-
-    // Reduce parallelism in three nodes setup
-    if (restateDeployerConfig.restateNodes > 1 && parallel) {
-      builder =
-          builder.configurationParameter(
-              "junit.jupiter.execution.parallel.config.dynamic.factor", "0.5")
-    }
-
-    val request = builder.build()
+    val request =
+        discoveryRequest(
+            filters,
+            restateDeployerConfig.customTestsFile != null,
+            reportDir,
+            restateDeployerConfig.retainAfterEnd,
+            restateDeployerConfig.restateNodes,
+            parallel)
 
     // Configure listeners
     val errWriter = PrintWriter(System.err)
@@ -127,6 +99,82 @@ class TestSuite(
     report.printShortSummary(terminal)
 
     return report
+  }
+
+  fun listClasses(filters: List<Filter<*>>, includeCustomTests: Boolean = false): List<String> {
+    val request = discoveryRequest(filters, includeCustomTests)
+
+    return LauncherFactory.openSession().use { session ->
+      val testPlan = session.launcher.discover(request)
+      testPlan.roots
+          .flatMap { collectTestClasses(testPlan, it) }
+          .distinct()
+          .sorted()
+    }
+  }
+
+  private fun discoveryRequest(
+      filters: List<Filter<*>>,
+      includeCustomTests: Boolean,
+      reportDir: Path? = null,
+      retainAfterEnd: Boolean = false,
+      restateNodes: Int = 1,
+      parallel: Boolean = false
+  ): LauncherDiscoveryRequest {
+    var builder =
+        LauncherDiscoveryRequestBuilder.request()
+            .selectors(DiscoverySelectors.selectPackage("dev.restate.sdktesting.tests"))
+            .filters(TagFilter.includeTags(junitIncludeTags))
+            .filters(*filters.toTypedArray())
+            .filters(
+                *buildList {
+                      if (!includeCustomTests) {
+                        add(ClassNameFilter.excludeClassNamePatterns(".*\\.Custom"))
+                      }
+                    }
+                    .toTypedArray())
+
+    if (reportDir != null) {
+      builder =
+          builder
+              .configurationParameter(LauncherConstants.CAPTURE_STDOUT_PROPERTY_NAME, "true")
+              .configurationParameter(LauncherConstants.CAPTURE_STDERR_PROPERTY_NAME, "true")
+              .configurationParameter(
+                  BaseRestateDeployerExtension.REPORT_DIR_PROPERTY_NAME, reportDir.toString())
+              .configurationParameter(
+                  "junit.jupiter.execution.parallel.mode.classes.default",
+                  if (parallel) "concurrent" else "same_thread")
+    }
+
+    // Disable lifecycle timeout
+    if (retainAfterEnd) {
+      builder =
+          builder.configurationParameter(
+              "junit.jupiter.execution.timeout.lifecycle.method.default", "360m")
+    }
+
+    // Reduce parallelism in three nodes setup
+    if (restateNodes > 1 && parallel) {
+      builder =
+          builder.configurationParameter(
+              "junit.jupiter.execution.parallel.config.dynamic.factor", "0.5")
+    }
+
+    return builder.build()
+  }
+
+  private fun collectTestClasses(testPlan: TestPlan, identifier: TestIdentifier): List<String> {
+    val sourceClassName = if (identifier.isTest) identifier.sourceClassName() else null
+    return listOfNotNull(sourceClassName) +
+        testPlan.getChildren(identifier).flatMap { collectTestClasses(testPlan, it) }
+  }
+
+  private fun TestIdentifier.sourceClassName(): String? {
+    return when (val testSource = source.orElse(null)) {
+      is MethodSource -> testSource.className
+      is ClassSource -> testSource.className
+      else -> null
+    }
   }
 
   private fun prepareLog4j2Config(reportDir: Path, printToStdout: Boolean): BuiltConfiguration {

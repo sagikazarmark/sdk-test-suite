@@ -455,8 +455,69 @@ Run test suite against an externally orchestrated Restate runtime and service de
   }
 }
 
+class ListClasses :
+    CliktCommand(
+        """
+List test classes selected by a suite, exclusions, and execution mode.
+"""
+            .trimIndent()) {
+  val filter by FilterOptions().cooccurring()
+  val exclusionsFile by
+      option("--exclusions", "--exclusions-file").help("File containing the excluded tests")
+  val mode by
+      option("--mode")
+          .default("run")
+          .help("Discovery mode. Use external to skip classes unsupported by external orchestration")
+
+  override fun run() {
+    listSuiteClasses(filter?.testSuite, filter?.testName, exclusionsFile, mode).forEach { println(it) }
+  }
+}
+
 fun main(args: Array<String>) =
-    RestateSdkTestSuite().subcommands(Run(), Debug(), External()).main(args)
+    RestateSdkTestSuite().subcommands(Run(), Debug(), External(), ListClasses()).main(args)
+
+internal fun listSuiteClasses(
+    testSuite: String?,
+    testName: String?,
+    exclusionsFile: String?,
+    mode: String
+): List<String> {
+  require(mode == "run" || mode == "external") { "Unexpected list classes mode $mode" }
+
+  val loadedExclusions = loadExclusionsFile(exclusionsFile)
+  val selectedTestName = testName?.takeIf { it.isNotBlank() }
+
+  return TestSuites.resolveSuites(testSuite)
+      .flatMap { suite ->
+        val exclusions = loadedExclusions.exclusions[suite.name] ?: emptyList()
+        val exclusionsFilters = exclusions.map { MethodFilter.excludeMethodNamePatterns(it) }
+        val cliOptionFilter =
+            selectedTestName?.let {
+              listOf(ClassNameFilter.includeClassNamePatterns(testClassNameToFQCN(it)))
+            } ?: emptyList<Filter<*>>()
+        val externalUnsupportedFilters =
+            if (mode == "external" && selectedTestName == null) {
+              EXTERNAL_UNSUPPORTED_TEST_CLASS_PATTERNS.map {
+                ClassNameFilter.excludeClassNamePatterns(it)
+              }
+            } else {
+              emptyList()
+            }
+
+        suite.listClasses(exclusionsFilters + cliOptionFilter + externalUnsupportedFilters)
+      }
+      .distinct()
+      .sorted()
+}
+
+private fun loadExclusionsFile(exclusionsFile: String?): ExclusionsFile {
+  return if (exclusionsFile != null) {
+    FileInputStream(File(exclusionsFile)).use { Yaml.default.decodeFromStream(it) }
+  } else {
+    ExclusionsFile()
+  }
+}
 
 internal fun parseExternalServiceUrl(value: String): Pair<String, URI> {
   return if (value.contains('=')) {
